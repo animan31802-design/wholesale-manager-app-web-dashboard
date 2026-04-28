@@ -5,7 +5,7 @@ import SearchBar from '../../components/ui/SearchBar';
 import Modal from '../../components/ui/Modal';
 import { useApp } from '../../store/AppContext';
 import { useAuth } from '../../store/AuthContext';
-import { customerService } from '../../firebase/services';
+import { customerService, ledgerService } from '../../firebase/services';
 import { fmt } from '../../utils/helpers';
 import type { Customer } from '../../types';
 import toast from 'react-hot-toast';
@@ -30,24 +30,33 @@ export default function LedgerPage() {
     return list.sort((a, b) => (b.balance || 0) - (a.balance || 0));
   }, [customers, search]);
 
-  const totalDue    = dueCustomers.reduce((s, c) => s + (c.balance || 0), 0);
-  const maxDue      = dueCustomers[0]?.balance || 1;
+  const totalDue = dueCustomers.reduce((s, c) => s + (c.balance || 0), 0);
+  const maxDue   = dueCustomers[0]?.balance || 1;
 
-  const getBillCount = (customerId: string) =>
-    bills.filter(b => b.customerId === customerId).length;
+  const getBillCount = (cid: string) =>
+    bills.filter(b => b.customerId === cid).length;
 
+  // ─── Payment: update customer + write ledger entry ────────────────────────
   const handlePayment = async () => {
     if (!payModal) return;
     const amount = parseFloat(payAmount);
     if (!amount || amount <= 0) return toast.error('Enter a valid amount');
+    if (amount > payModal.balance)
+      return toast.error(`Cannot exceed balance of ${fmt.currency(payModal.balance)}`);
+
     setLoading(true);
     try {
-      const newBalance   = Math.max(0, (payModal.balance  || 0) - amount);
-      const newTotalPaid = (payModal.totalPaid || 0) + amount;
+      const newBalance   = parseFloat((payModal.balance - amount).toFixed(2));
+      const newTotalPaid = parseFloat(((payModal.totalPaid || 0) + amount).toFixed(2));
+
+      // Step 1: Update customer Firestore document
       await customerService.update(uid, payModal.id, {
-        balance:   newBalance,
-        totalPaid: newTotalPaid,
+        balance: newBalance, totalPaid: newTotalPaid,
       });
+
+      // Step 2: Write ledger entry — mobile reads this on restore
+      await ledgerService.addPayment(uid, payModal.id, amount, payNote);
+
       toast.success(`${fmt.currency(amount)} payment recorded for ${payModal.name}`);
       setPayModal(null); setPayAmount(''); setPayNote('');
     } catch (e) { toast.error((e as Error).message); }
@@ -92,19 +101,17 @@ export default function LedgerPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <SearchBar value={search} onChange={setSearch}
-            placeholder="Search due customers..." className="w-72" />
-        </div>
+        <SearchBar value={search} onChange={setSearch}
+          placeholder="Search due customers..." className="w-72" />
 
-        {/* Due Customers Table */}
+        {/* Table */}
         <div className="card overflow-hidden">
           <table className="w-full">
             <thead className="bg-surface-100">
               <tr>
                 <th className="table-th">Customer</th>
                 <th className="table-th">Phone</th>
-                <th className="table-th">Total Bills</th>
+                <th className="table-th">Bills</th>
                 <th className="table-th">Total Purchased</th>
                 <th className="table-th">Total Paid</th>
                 <th className="table-th">Balance Due</th>
@@ -115,7 +122,7 @@ export default function LedgerPage() {
               {dueCustomers.length === 0 ? (
                 <tr><td colSpan={7} className="py-16 text-center">
                   <div className="flex flex-col items-center gap-2">
-                    <p className="text-2xl">🎉</p>
+                    <p className="text-3xl">🎉</p>
                     <p className="text-slate-300 font-semibold">
                       {search ? 'No matching customers' : 'All customers are cleared!'}
                     </p>
@@ -182,6 +189,7 @@ export default function LedgerPage() {
                 </div>
               </div>
             </div>
+
             <div>
               <label className="label">Payment Amount (₹)</label>
               <input className="input" type="number" value={payAmount}
@@ -194,14 +202,22 @@ export default function LedgerPage() {
                 onChange={e => setPayNote(e.target.value)}
                 placeholder="e.g. Cash payment" />
             </div>
+
             {payAmount && parseFloat(payAmount) > 0 && (
               <div className="p-3 rounded-xl bg-green-500/10 border border-green-500/20">
                 <p className="text-xs text-green-400">
-                  Remaining after payment:{' '}
-                  {fmt.currency(Math.max(0, payModal.balance - parseFloat(payAmount)))}
+                  Remaining: {fmt.currency(Math.max(0, payModal.balance - parseFloat(payAmount)))}
                 </p>
               </div>
             )}
+
+            <div className="p-3 rounded-xl bg-surface-100 border border-slate-700">
+              <p className="text-[10px] text-slate-500">
+                Updates Firestore balance and writes a ledger entry.
+                Mobile app reflects this after next restore.
+              </p>
+            </div>
+
             <div className="flex gap-3">
               <button onClick={() => setPayModal(null)} className="btn-secondary flex-1 justify-center">Cancel</button>
               <button onClick={handlePayment} disabled={loading} className="btn-primary flex-1 justify-center">

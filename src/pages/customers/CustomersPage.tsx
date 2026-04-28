@@ -7,17 +7,12 @@ import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import EmptyState from '../../components/ui/EmptyState';
 import { useApp } from '../../store/AppContext';
 import { useAuth } from '../../store/AuthContext';
-import { customerService } from '../../firebase/services';
+import { customerService, ledgerService } from '../../firebase/services';
 import { fmt } from '../../utils/helpers';
 import type { Customer, Bill } from '../../types';
 import toast from 'react-hot-toast';
 
-interface CustomerForm {
-  name: string;
-  phone: string;
-  address: string;
-}
-
+interface CustomerForm { name: string; phone: string; address: string; }
 const EMPTY_FORM: CustomerForm = { name: '', phone: '', address: '' };
 
 export default function CustomersPage() {
@@ -26,7 +21,7 @@ export default function CustomersPage() {
   const uid                  = user!.uid;
 
   const [search,       setSearch]       = useState('');
-  const [filter,       setFilter]       = useState<'all'|'due'|'clear'>('all');
+  const [filter,       setFilter]       = useState<'all' | 'due' | 'clear'>('all');
   const [modalOpen,    setModalOpen]    = useState(false);
   const [editCustomer, setEditCustomer] = useState<Customer | null>(null);
   const [form,         setForm]         = useState<CustomerForm>(EMPTY_FORM);
@@ -49,12 +44,12 @@ export default function CustomersPage() {
     return list.sort((a, b) => (b.balance || 0) - (a.balance || 0));
   }, [customers, search, filter]);
 
-  const getCustomerBills = (customerId: string): Bill[] =>
-    bills.filter(b => b.customerId === customerId)
+  const getCustomerBills = (cid: string): Bill[] =>
+    bills.filter(b => b.customerId === cid)
          .sort((a, b) => b.timestamp - a.timestamp)
          .slice(0, 15);
 
-  const openAdd = () => { setEditCustomer(null); setForm(EMPTY_FORM); setModalOpen(true); };
+  const openAdd  = () => { setEditCustomer(null); setForm(EMPTY_FORM); setModalOpen(true); };
   const openEdit = (c: Customer) => {
     setEditCustomer(c);
     setForm({ name: c.name, phone: c.phone || '', address: c.address || '' });
@@ -66,24 +61,15 @@ export default function CustomersPage() {
     setLoading(true);
     try {
       if (editCustomer) {
-        // Only update editable fields — don't touch balance/totalPurchase/totalPaid
+        // Only update name/phone/address — never touch balance fields
         await customerService.update(uid, editCustomer.id, {
-          name: form.name.trim(),
-          phone: form.phone.trim(),
-          address: form.address.trim(),
+          name: form.name.trim(), phone: form.phone.trim(), address: form.address.trim(),
         });
         toast.success('Customer updated');
       } else {
-        // New customer — start with zero balances (matches mobile)
         await customerService.add(uid, {
-          name: form.name.trim(),
-          phone: form.phone.trim(),
-          address: form.address.trim(),
-          totalPurchase: 0,
-          totalPaid: 0,
-          balance: 0,
-          latitude: null,
-          longitude: null,
+          name: form.name.trim(), phone: form.phone.trim(), address: form.address.trim(),
+          totalPurchase: 0, totalPaid: 0, balance: 0, latitude: null, longitude: null,
         });
         toast.success('Customer added');
       }
@@ -103,31 +89,39 @@ export default function CustomersPage() {
     finally { setDeleting(false); }
   };
 
-  // Record payment: reduce balance, increase totalPaid
+  // ─── Payment: update customer + write ledger entry ────────────────────────
+  // Mobile restore reads the ledger collection to rebuild customer balances.
+  // Without the ledger entry, the next mobile restore would reset the balance.
   const handlePayment = async () => {
     if (!payModal) return;
     const amount = parseFloat(payAmount);
     if (!amount || amount <= 0) return toast.error('Enter a valid amount');
+    if (amount > payModal.balance)
+      return toast.error(`Cannot exceed balance of ${fmt.currency(payModal.balance)}`);
+
     setLoading(true);
     try {
-      const newBalance  = Math.max(0, (payModal.balance || 0) - amount);
-      const newTotalPaid = (payModal.totalPaid || 0) + amount;
+      const newBalance   = parseFloat((payModal.balance - amount).toFixed(2));
+      const newTotalPaid = parseFloat(((payModal.totalPaid || 0) + amount).toFixed(2));
+
+      // Step 1: Update customer document
       await customerService.update(uid, payModal.id, {
-        balance:   newBalance,
-        totalPaid: newTotalPaid,
+        balance: newBalance, totalPaid: newTotalPaid,
       });
-      toast.success(`Payment of ${fmt.currency(amount)} recorded`);
+
+      // Step 2: Write ledger entry — mobile reads this on restore
+      await ledgerService.addPayment(uid, payModal.id, amount, payNote);
+
+      toast.success(`${fmt.currency(amount)} payment recorded`);
       setPayModal(null); setPayAmount(''); setPayNote('');
     } catch (e) { toast.error((e as Error).message); }
     finally { setLoading(false); }
   };
 
-  const totalDue      = customers.reduce((s, c) => s + (c.balance || 0), 0);
-  const totalPurchase = customers.reduce((s, c) => s + (c.totalPurchase || 0), 0);
-
-  const setField = (key: keyof CustomerForm) =>
+  const totalDue = customers.reduce((s, c) => s + (c.balance || 0), 0);
+  const setField = (k: keyof CustomerForm) =>
     (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-      setForm(f => ({ ...f, [key]: e.target.value }));
+      setForm(f => ({ ...f, [k]: e.target.value }));
 
   return (
     <div className="flex flex-col min-h-screen">
@@ -135,7 +129,7 @@ export default function CustomersPage() {
         subtitle={`${customers.length} customers • ${fmt.currency(totalDue)} total due`} />
 
       <div className="p-6 space-y-4 animate-fade-in">
-        {/* Summary Cards */}
+        {/* Summary */}
         <div className="grid grid-cols-3 gap-4">
           <div className="card p-4 flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-brand-500/10 border border-brand-500/20 flex items-center justify-center">
@@ -173,9 +167,9 @@ export default function CustomersPage() {
           <SearchBar value={search} onChange={setSearch}
             placeholder="Search by name or phone..." className="w-72" />
           <div className="flex gap-1 bg-surface-50 border border-slate-800 rounded-xl p-1">
-            {(['all','due','clear'] as const).map(f => (
+            {(['all', 'due', 'clear'] as const).map(f => (
               <button key={f} onClick={() => setFilter(f)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all capitalize ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
                   filter === f ? 'bg-brand-500/20 text-brand-400' : 'text-slate-400 hover:text-slate-200'
                 }`}>
                 {f === 'all' ? 'All' : f === 'due' ? 'Has Due' : 'Cleared'}
@@ -228,7 +222,7 @@ export default function CustomersPage() {
                       <div className="flex items-center gap-2">
                         <span className="text-red-400 font-display font-semibold">{fmt.currency(c.balance)}</span>
                         <button onClick={() => { setPayModal(c); setPayAmount(''); setPayNote(''); }}
-                          className="text-[10px] text-green-400 hover:text-green-300 border border-green-500/30 px-2 py-0.5 rounded-lg transition-colors">
+                          className="text-[10px] text-green-400 hover:text-green-300 border border-green-500/30 px-2 py-0.5 rounded-lg">
                           Pay
                         </button>
                       </div>
@@ -264,7 +258,7 @@ export default function CustomersPage() {
         </div>
       </div>
 
-      {/* Add / Edit Modal */}
+      {/* Add/Edit Modal */}
       <Modal open={modalOpen} onClose={() => setModalOpen(false)}
         title={editCustomer ? 'Edit Customer' : 'Add Customer'}>
         <div className="space-y-4">
@@ -285,7 +279,7 @@ export default function CustomersPage() {
           </div>
           {editCustomer && (
             <div className="p-3 rounded-xl bg-surface-100 border border-slate-700">
-              <p className="text-xs text-slate-500 mb-2">Current Balances (read-only — updated by mobile)</p>
+              <p className="text-xs text-slate-500 mb-2">Balances — managed by mobile app</p>
               <div className="grid grid-cols-3 gap-3 text-center">
                 <div>
                   <p className="text-xs text-slate-500">Total Purchase</p>
@@ -317,7 +311,7 @@ export default function CustomersPage() {
       <Modal open={!!payModal} onClose={() => setPayModal(null)} title="Record Payment" size="sm">
         {payModal && (
           <div className="space-y-4">
-            <div className="p-3 rounded-xl bg-red-500/5 border border-red-500/20">
+            <div className="p-4 rounded-xl bg-red-500/5 border border-red-500/20">
               <p className="text-sm font-medium text-slate-200">{payModal.name}</p>
               <p className="text-lg font-display font-bold text-red-400 mt-1">
                 Outstanding: {fmt.currency(payModal.balance)}
@@ -336,10 +330,16 @@ export default function CustomersPage() {
             {payAmount && parseFloat(payAmount) > 0 && (
               <div className="p-3 rounded-xl bg-green-500/10 border border-green-500/20">
                 <p className="text-xs text-green-400">
-                  Remaining after payment: {fmt.currency(Math.max(0, payModal.balance - parseFloat(payAmount)))}
+                  Remaining: {fmt.currency(Math.max(0, payModal.balance - parseFloat(payAmount)))}
                 </p>
               </div>
             )}
+            <div className="p-3 rounded-xl bg-surface-100 border border-slate-700">
+              <p className="text-[10px] text-slate-500">
+                Updates Firestore balance and writes a ledger entry.
+                Mobile app reflects this after next restore.
+              </p>
+            </div>
             <div className="flex gap-3">
               <button onClick={() => setPayModal(null)} className="btn-secondary flex-1 justify-center">Cancel</button>
               <button onClick={handlePayment} disabled={loading} className="btn-primary flex-1 justify-center">
@@ -350,15 +350,16 @@ export default function CustomersPage() {
         )}
       </Modal>
 
-      {/* Bill History Modal */}
+      {/* History Modal */}
       <Modal open={!!historyModal} onClose={() => setHistoryModal(null)}
         title={`Bills — ${historyModal?.name}`} size="lg">
         {historyModal && (
           <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
             {getCustomerBills(historyModal.id).length === 0 ? (
-              <p className="text-slate-500 text-sm text-center py-10">No bills found for this customer</p>
+              <p className="text-slate-500 text-sm text-center py-10">No bills found</p>
             ) : getCustomerBills(historyModal.id).map(b => (
-              <div key={b.id} className="flex items-center justify-between p-3 rounded-xl bg-surface-100 border border-slate-700">
+              <div key={b.id}
+                className="flex items-center justify-between p-3 rounded-xl bg-surface-100 border border-slate-700">
                 <div>
                   <p className="text-sm font-medium text-slate-200">{b.id.slice(0, 8).toUpperCase()}</p>
                   <p className="text-xs text-slate-500">{fmt.dateTime(b.timestamp)}</p>
@@ -369,8 +370,7 @@ export default function CustomersPage() {
                   {b.gstTotal > 0 && <p className="text-xs text-slate-500">GST: {fmt.currency(b.gstTotal)}</p>}
                   {b.balance > 0
                     ? <p className="text-xs text-red-400">Due: {fmt.currency(b.balance)}</p>
-                    : <p className="text-xs text-green-400">Paid</p>
-                  }
+                    : <p className="text-xs text-green-400">Paid</p>}
                   {b.isRefunded && <p className="text-xs text-orange-400">Refunded</p>}
                 </div>
               </div>
@@ -382,7 +382,7 @@ export default function CustomersPage() {
       <ConfirmDialog open={!!deleteTarget} onClose={() => setDeleteTarget(null)}
         onConfirm={handleDelete} loading={deleting}
         title="Delete Customer"
-        message={`Delete "${deleteTarget?.name}"? All their data will be removed.`} />
+        message={`Delete "${deleteTarget?.name}"? This cannot be undone.`} />
     </div>
   );
 }

@@ -1,42 +1,30 @@
 import {
-  collection, doc, addDoc, updateDoc, deleteDoc,
-  getDocs, getDoc, query, orderBy, limit,
-  serverTimestamp, writeBatch, onSnapshot, setDoc,
-  where,
+  collection, doc, getDocs, getDoc, query, orderBy, limit,
+  serverTimestamp, writeBatch, onSnapshot, setDoc, deleteDoc,
 } from 'firebase/firestore';
-import type { QueryConstraint, DocumentData } from 'firebase/firestore';
+import type { QueryConstraint } from 'firebase/firestore';
 import { db } from './config';
 import type {
-  Product, Customer, Bill, Payment, Expense, BusinessSettings,
+  Product, Customer, Bill, Expense, BusinessSettings, Ledger,
 } from '../types';
 
-// ─── Root path matches BackupWorker: /backups/{userId}/{collection} ───────────
+// ─── Root path matches Android BackupWorker exactly ───────────────────────────
 const userCol = (userId: string, col: string) =>
   collection(db, 'backups', userId, col);
 
+const userDocRef = (userId: string, col: string, id: string) =>
+  doc(db, 'backups', userId, col, id);
+
 // ─── Generic helpers ──────────────────────────────────────────────────────────
 
-export const addDocument = async (
+export const getDocuments = async <T>(
   userId: string,
   colName: string,
-  data: DocumentData,
-): Promise<string> => {
-  const ref = await addDoc(userCol(userId, colName), {
-    ...data,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-  return ref.id;
-};
-
-export const updateDocument = async (
-  userId: string,
-  colName: string,
-  id: string,
-  data: DocumentData,
-): Promise<void> => {
-  const ref = doc(db, 'backups', userId, colName, id);
-  await updateDoc(ref, { ...data, updatedAt: serverTimestamp() });
+  constraints: QueryConstraint[] = [],
+): Promise<T[]> => {
+  const q    = query(userCol(userId, colName), ...constraints);
+  const snap = await getDocs(q);
+  return snap.docs.map(d => ({ ...d.data() } as T));
 };
 
 export const deleteDocument = async (
@@ -44,18 +32,7 @@ export const deleteDocument = async (
   colName: string,
   id: string,
 ): Promise<void> => {
-  const ref = doc(db, 'backups', userId, colName, id);
-  await deleteDoc(ref);
-};
-
-export const getDocuments = async <T>(
-  userId: string,
-  colName: string,
-  constraints: QueryConstraint[] = [],
-): Promise<T[]> => {
-  const q = query(userCol(userId, colName), ...constraints);
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as T));
+  await deleteDoc(userDocRef(userId, colName, id));
 };
 
 export const subscribeToCollection = <T>(
@@ -66,26 +43,29 @@ export const subscribeToCollection = <T>(
 ): (() => void) => {
   const q = query(userCol(userId, colName), ...constraints);
   return onSnapshot(q, snap => {
-    callback(snap.docs.map(d => ({ id: d.id, ...d.data() } as T)));
+    callback(snap.docs.map(d => ({ ...d.data() } as T)));
   });
 };
 
 // ─── Products ─────────────────────────────────────────────────────────────────
-// Firestore fields: id, name, sellingPrice, costPrice, quantity, unit,
-//                   category, minStockLevel, barcode, gstPercent, allowPartial
+// CRITICAL: Firestore document ID MUST equal the product's id field.
+// Android BackupWorker writes:
+//   userDoc.collection("products").document(p.id).set(...)
+// Web must do the same so mobile restore finds the correct document.
 
 export const productService = {
   getAll: (userId: string) =>
     getDocuments<Product>(userId, 'products', [orderBy('name')]),
 
   add: async (userId: string, data: Omit<Product, 'id'>): Promise<string> => {
-    const ref = doc(userCol(userId, 'products'));
-    await setDoc(ref, { ...data, id: ref.id });
-    return ref.id;
+    const newId = crypto.randomUUID();
+    await setDoc(userDocRef(userId, 'products', newId), { ...data, id: newId });
+    return newId;
   },
 
-  update: (userId: string, id: string, data: Partial<Product>) =>
-    updateDocument(userId, 'products', id, data),
+  update: async (userId: string, id: string, data: Partial<Product>): Promise<void> => {
+    await setDoc(userDocRef(userId, 'products', id), { ...data, id }, { merge: true });
+  },
 
   delete: (userId: string, id: string) =>
     deleteDocument(userId, 'products', id),
@@ -93,32 +73,32 @@ export const productService = {
   subscribe: (userId: string, cb: (data: Product[]) => void) =>
     subscribeToCollection<Product>(userId, 'products', cb, [orderBy('name')]),
 
-  bulkAdd: async (userId: string, products: Omit<Product, 'id'>[]) => {
+  bulkAdd: async (userId: string, products: Omit<Product, 'id'>[]): Promise<void> => {
     const batch = writeBatch(db);
     products.forEach(p => {
-      const ref = doc(userCol(userId, 'products'));
-      batch.set(ref, { ...p, id: ref.id });
+      const newId = crypto.randomUUID();
+      batch.set(userDocRef(userId, 'products', newId), { ...p, id: newId });
     });
     await batch.commit();
   },
 };
 
 // ─── Customers ────────────────────────────────────────────────────────────────
-// Firestore fields: id, name, phone, address, latitude, longitude,
-//                   totalPurchase, totalPaid, balance
+// Same pattern: document ID must equal customer id field.
 
 export const customerService = {
   getAll: (userId: string) =>
     getDocuments<Customer>(userId, 'customers', [orderBy('name')]),
 
   add: async (userId: string, data: Omit<Customer, 'id'>): Promise<string> => {
-    const ref = doc(userCol(userId, 'customers'));
-    await setDoc(ref, { ...data, id: ref.id });
-    return ref.id;
+    const newId = crypto.randomUUID();
+    await setDoc(userDocRef(userId, 'customers', newId), { ...data, id: newId });
+    return newId;
   },
 
-  update: (userId: string, id: string, data: Partial<Customer>) =>
-    updateDocument(userId, 'customers', id, data),
+  update: async (userId: string, id: string, data: Partial<Customer>): Promise<void> => {
+    await setDoc(userDocRef(userId, 'customers', id), { ...data, id }, { merge: true });
+  },
 
   delete: (userId: string, id: string) =>
     deleteDocument(userId, 'customers', id),
@@ -128,8 +108,8 @@ export const customerService = {
 };
 
 // ─── Bills ────────────────────────────────────────────────────────────────────
-// Firestore fields: id, customerId, customerName, items[], itemsTotal,
-//                   gstTotal, grandTotal, paidAmount, balance, timestamp, isRefunded
+// READ-ONLY from web. Only mobile creates bills.
+// Mobile fields: timestamp (Unix ms), grandTotal, itemsTotal, gstTotal, items[]
 
 export const billService = {
   getAll: (userId: string) =>
@@ -142,21 +122,49 @@ export const billService = {
     getDocuments<Bill>(userId, 'bills', [orderBy('timestamp', 'desc'), limit(count)]),
 };
 
+// ─── Ledger ───────────────────────────────────────────────────────────────────
+// CRITICAL: Web payments MUST write a ledger entry so mobile restore
+// can reconstruct customer balances correctly.
+// Mobile ledger type values are uppercase: 'CREDIT' | 'PAYMENT'
+
+export const ledgerService = {
+  addPayment: async (
+    userId: string,
+    customerId: string,
+    amount: number,
+    note: string,
+  ): Promise<void> => {
+    const newId = crypto.randomUUID();
+    const entry: Ledger = {
+      id:         newId,
+      customerId,
+      amount,
+      type:      'PAYMENT',     // uppercase — matches Android Ledger data class
+      billId:    '',
+      note:      note.trim() || 'Web payment',
+      timestamp: Date.now(),    // Unix ms — matches Kotlin Long
+    };
+    await setDoc(userDocRef(userId, 'ledger', newId), entry);
+  },
+};
+
 // ─── Expenses ─────────────────────────────────────────────────────────────────
-// Firestore fields: id, title, amount, date
+// Mobile fields: id, title, amount, date (Unix ms)
+// document ID must equal expense id field.
 
 export const expenseService = {
   getAll: (userId: string) =>
     getDocuments<Expense>(userId, 'expenses', [orderBy('date', 'desc')]),
 
   add: async (userId: string, data: Omit<Expense, 'id'>): Promise<string> => {
-    const ref = doc(userCol(userId, 'expenses'));
-    await setDoc(ref, { ...data, id: ref.id });
-    return ref.id;
+    const newId = crypto.randomUUID();
+    await setDoc(userDocRef(userId, 'expenses', newId), { ...data, id: newId });
+    return newId;
   },
 
-  update: (userId: string, id: string, data: Partial<Expense>) =>
-    updateDocument(userId, 'expenses', id, data),
+  update: async (userId: string, id: string, data: Partial<Expense>): Promise<void> => {
+    await setDoc(userDocRef(userId, 'expenses', id), { ...data, id }, { merge: true });
+  },
 
   delete: (userId: string, id: string) =>
     deleteDocument(userId, 'expenses', id),
@@ -165,32 +173,17 @@ export const expenseService = {
     subscribeToCollection<Expense>(userId, 'expenses', cb, [orderBy('date', 'desc')]),
 };
 
-// ─── Payments (web-only — not synced to mobile) ───────────────────────────────
-export const paymentService = {
-  add: (userId: string, data: Omit<Payment, 'id'>) =>
-    addDocument(userId, 'payments', data),
+// ─── Settings (web-only — not synced to mobile) ───────────────────────────────
 
-  getByCustomer: (userId: string, customerId: string) =>
-    getDocuments<Payment>(userId, 'payments', [
-      where('customerId', '==', customerId),
-      orderBy('createdAt', 'desc'),
-    ]),
-};
-
-// ─── Settings (web-only) ──────────────────────────────────────────────────────
 export const settingsService = {
   get: async (userId: string): Promise<BusinessSettings> => {
-    const ref = doc(db, 'backups', userId, 'settings', 'business');
+    const ref  = doc(db, 'backups', userId, 'settings', 'business');
     const snap = await getDoc(ref);
     return snap.exists() ? (snap.data() as BusinessSettings) : {};
   },
 
   save: async (userId: string, data: BusinessSettings): Promise<void> => {
     const ref = doc(db, 'backups', userId, 'settings', 'business');
-    try {
-      await updateDoc(ref, { ...data, updatedAt: serverTimestamp() });
-    } catch {
-      await setDoc(ref, { ...data, updatedAt: serverTimestamp() });
-    }
+    await setDoc(ref, { ...data, updatedAt: serverTimestamp() }, { merge: true });
   },
 };

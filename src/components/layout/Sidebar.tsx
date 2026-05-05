@@ -1,7 +1,7 @@
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, Package, Users, FileText, Wallet,
-  Receipt, BarChart3, Settings, LogOut, Zap,
+  Receipt, BarChart3, Settings, LogOut, Zap, Truck, ShoppingCart,
 } from 'lucide-react';
 import { useAuth } from '../../store/AuthContext';
 import { useApp } from '../../store/AppContext';
@@ -15,13 +15,15 @@ interface NavItem {
 }
 
 const NAV: NavItem[] = [
-  { to: '/',          icon: LayoutDashboard, label: 'Dashboard',       end: true },
-  { to: '/products',  icon: Package,         label: 'Products'                   },
-  { to: '/customers', icon: Users,           label: 'Customers'                  },
-  { to: '/billing',   icon: FileText,        label: 'Billing History'            },
-  { to: '/ledger',    icon: Wallet,          label: 'Ledger'                     },
-  { to: '/expenses',  icon: Receipt,         label: 'Expenses'                   },
-  { to: '/reports',   icon: BarChart3,       label: 'Reports'                    },
+  { to: '/',           icon: LayoutDashboard, label: 'Dashboard',       end: true },
+  { to: '/products',   icon: Package,         label: 'Products'                   },
+  { to: '/customers',  icon: Users,           label: 'Customers'                  },
+  { to: '/suppliers',  icon: Truck,           label: 'Suppliers'                  },
+  { to: '/purchases',  icon: ShoppingCart,    label: 'Purchases'                  },
+  { to: '/billing',    icon: FileText,        label: 'Billing History'            },
+  { to: '/ledger',     icon: Wallet,          label: 'Ledger'                     },
+  { to: '/expenses',   icon: Receipt,         label: 'Expenses'                   },
+  { to: '/reports',    icon: BarChart3,       label: 'Reports'                    },
 ];
 
 export default function Sidebar() {

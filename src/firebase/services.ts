@@ -6,6 +6,7 @@ import type { QueryConstraint } from 'firebase/firestore';
 import { db } from './config';
 import type {
   Product, Customer, Bill, Expense, BusinessSettings, Ledger,
+  Supplier, Purchase, SupplierLedger, ProductSupplierLink,
 } from '../types';
 
 // ─── Root path matches Android BackupWorker exactly ───────────────────────────
@@ -84,7 +85,6 @@ export const productService = {
 };
 
 // ─── Customers ────────────────────────────────────────────────────────────────
-// Same pattern: document ID must equal customer id field.
 
 export const customerService = {
   getAll: (userId: string) =>
@@ -109,7 +109,6 @@ export const customerService = {
 
 // ─── Bills ────────────────────────────────────────────────────────────────────
 // READ-ONLY from web. Only mobile creates bills.
-// Mobile fields: timestamp (Unix ms), grandTotal, itemsTotal, gstTotal, items[]
 
 export const billService = {
   getAll: (userId: string) =>
@@ -122,7 +121,7 @@ export const billService = {
     getDocuments<Bill>(userId, 'bills', [orderBy('timestamp', 'desc'), limit(count)]),
 };
 
-// ─── Ledger ───────────────────────────────────────────────────────────────────
+// ─── Customer Ledger ──────────────────────────────────────────────────────────
 // CRITICAL: Web payments MUST write a ledger entry so mobile restore
 // can reconstruct customer balances correctly.
 // Mobile ledger type values are uppercase: 'CREDIT' | 'PAYMENT'
@@ -139,18 +138,21 @@ export const ledgerService = {
       id:         newId,
       customerId,
       amount,
-      type:      'PAYMENT',     // uppercase — matches Android Ledger data class
+      type:      'PAYMENT',
       billId:    '',
       note:      note.trim() || 'Web payment',
-      timestamp: Date.now(),    // Unix ms — matches Kotlin Long
+      timestamp: Date.now(),
     };
     await setDoc(userDocRef(userId, 'ledger', newId), entry);
   },
+
+  getByCustomer: (userId: string, customerId: string) =>
+    getDocuments<Ledger>(userId, 'ledger', [
+      orderBy('timestamp', 'desc'),
+    ]).then(entries => entries.filter(e => e.customerId === customerId)),
 };
 
 // ─── Expenses ─────────────────────────────────────────────────────────────────
-// Mobile fields: id, title, amount, date (Unix ms)
-// document ID must equal expense id field.
 
 export const expenseService = {
   getAll: (userId: string) =>
@@ -171,6 +173,82 @@ export const expenseService = {
 
   subscribe: (userId: string, cb: (data: Expense[]) => void) =>
     subscribeToCollection<Expense>(userId, 'expenses', cb, [orderBy('date', 'desc')]),
+};
+
+// ─── Suppliers ────────────────────────────────────────────────────────────────
+// Document ID must equal supplier id — matches Android BackupWorker.
+// balance = amount owed TO supplier (from credit purchases).
+
+export const supplierService = {
+  getAll: (userId: string) =>
+    getDocuments<Supplier>(userId, 'suppliers', [orderBy('name')]),
+
+  add: async (userId: string, data: Omit<Supplier, 'id'>): Promise<string> => {
+    const newId = crypto.randomUUID();
+    await setDoc(userDocRef(userId, 'suppliers', newId), { ...data, id: newId });
+    return newId;
+  },
+
+  update: async (userId: string, id: string, data: Partial<Supplier>): Promise<void> => {
+    await setDoc(userDocRef(userId, 'suppliers', id), { ...data, id }, { merge: true });
+  },
+
+  delete: (userId: string, id: string) =>
+    deleteDocument(userId, 'suppliers', id),
+
+  subscribe: (userId: string, cb: (data: Supplier[]) => void) =>
+    subscribeToCollection<Supplier>(userId, 'suppliers', cb, [orderBy('name')]),
+};
+
+// ─── Purchases ────────────────────────────────────────────────────────────────
+// READ-ONLY from web. Only mobile creates purchases.
+// Web can record supplier payments (reduces balance + writes supplier_ledger).
+
+export const purchaseService = {
+  getAll: (userId: string) =>
+    getDocuments<Purchase>(userId, 'purchases', [orderBy('timestamp', 'desc')]),
+
+  subscribe: (userId: string, cb: (data: Purchase[]) => void) =>
+    subscribeToCollection<Purchase>(userId, 'purchases', cb, [orderBy('timestamp', 'desc')]),
+};
+
+// ─── Supplier Ledger ──────────────────────────────────────────────────────────
+// Web payments MUST write a supplier_ledger entry so mobile restore
+// can reconstruct supplier balances correctly.
+
+export const supplierLedgerService = {
+  addPayment: async (
+    userId: string,
+    supplierId: string,
+    amount: number,
+    note: string,
+  ): Promise<void> => {
+    const newId = crypto.randomUUID();
+    const entry: SupplierLedger = {
+      id:         newId,
+      supplierId,
+      amount,
+      type:       'payment',   // lowercase — matches Android SupplierLedger type values
+      purchaseId: '',
+      note:       note.trim() || 'Web payment',
+      timestamp:  Date.now(),
+    };
+    await setDoc(userDocRef(userId, 'supplier_ledger', newId), entry);
+  },
+
+  getAll: (userId: string) =>
+    getDocuments<SupplierLedger>(userId, 'supplier_ledger', [orderBy('timestamp', 'desc')]),
+};
+
+// ─── Product–Supplier Links ───────────────────────────────────────────────────
+// READ-ONLY from web — managed only by the mobile app.
+
+export const productSupplierService = {
+  getAll: (userId: string) =>
+    getDocuments<ProductSupplierLink>(userId, 'product_suppliers', []),
+
+  subscribe: (userId: string, cb: (data: ProductSupplierLink[]) => void) =>
+    subscribeToCollection<ProductSupplierLink>(userId, 'product_suppliers', cb, []),
 };
 
 // ─── Settings (web-only — not synced to mobile) ───────────────────────────────

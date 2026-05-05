@@ -9,6 +9,8 @@ import LoginPage      from './pages/auth/LoginPage';
 import DashboardPage  from './pages/dashboard/DashboardPage';
 import ProductsPage   from './pages/products/ProductsPage';
 import CustomersPage  from './pages/customers/CustomersPage';
+import SuppliersPage  from './pages/suppliers/SuppliersPage';
+import PurchasesPage  from './pages/purchases/PurchasesPage';
 import BillingPage    from './pages/billing/BillingPage';
 import LedgerPage     from './pages/ledger/LedgerPage';
 import ExpensesPage   from './pages/expenses/ExpensesPage';
@@ -43,14 +45,16 @@ export default function App() {
                 </ProtectedRoute>
               }
             >
-              <Route index                  element={<DashboardPage />} />
-              <Route path="products"        element={<ProductsPage />}  />
-              <Route path="customers"       element={<CustomersPage />} />
-              <Route path="billing"         element={<BillingPage />}   />
-              <Route path="ledger"          element={<LedgerPage />}    />
-              <Route path="expenses"        element={<ExpensesPage />}  />
-              <Route path="reports"         element={<ReportsPage />}   />
-              <Route path="settings"        element={<SettingsPage />}  />
+              <Route index                  element={<DashboardPage />}  />
+              <Route path="products"        element={<ProductsPage />}   />
+              <Route path="customers"       element={<CustomersPage />}  />
+              <Route path="suppliers"       element={<SuppliersPage />}  />
+              <Route path="purchases"       element={<PurchasesPage />}  />
+              <Route path="billing"         element={<BillingPage />}    />
+              <Route path="ledger"          element={<LedgerPage />}     />
+              <Route path="expenses"        element={<ExpensesPage />}   />
+              <Route path="reports"         element={<ReportsPage />}    />
+              <Route path="settings"        element={<SettingsPage />}   />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

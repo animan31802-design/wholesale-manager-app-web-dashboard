@@ -227,12 +227,28 @@ export default function ProductsPage() {
 
   const handleExport = () => {
     exportToCSV(filtered.map(p => ({
-      Name: p.name, Category: p.category, SellingPrice: p.sellingPrice,
-      CostPrice: p.costPrice, Quantity: p.quantity, Unit: p.unit,
-      MinStockLevel: p.minStockLevel, GstPercent: p.gstPercent,
-      Barcode: p.barcode, AllowPartial: p.allowPartial,
-      TrackStock: p.trackStock, SafetyStock: p.safetyStock,
+      Name:            p.name,
+      Category:        p.category,
+      SellingPrice:    p.sellingPrice,
+      CostPrice:       p.costPrice,
+      Quantity:        p.quantity,
+      Unit:            p.unit,
+      MinStockLevel:   p.minStockLevel,
+      GstPercent:      p.gstPercent,
+      Barcode:         p.barcode,
+      AllowPartial:    p.allowPartial,
+      TrackStock:      p.trackStock,
+      SafetyStock:     p.safetyStock,
       SafetyStockType: p.safetyStockType ?? 'QTY',
+      // Slabs serialized as JSON — e.g. [{"minQty":1,"maxQty":9,"price":110},{"minQty":10,"maxQty":null,"price":100}]
+      // Empty string if no slabs defined
+      PricingSlabs: (p.pricingSlabs?.length ?? 0) >= 2
+        ? JSON.stringify(p.pricingSlabs.map(s => ({
+            minQty: s.minQty,
+            maxQty: s.maxQty,   // null = unlimited
+            price:  s.price,
+          })))
+        : '',
     })), 'products');
     toast.success(`Exported ${filtered.length} products`);
   };
@@ -243,22 +259,48 @@ export default function ProductsPage() {
     Papa.parse<Record<string, string>>(file, {
       header: true, skipEmptyLines: true,
       complete: async ({ data }) => {
-        const prods = data.map(row => ({
-          name:            row.Name         || row.name         || '',
-          sellingPrice:    parseFloat(row.SellingPrice  || '0') || 0,
-          costPrice:       parseFloat(row.CostPrice     || '0') || 0,
-          quantity:        parseFloat(row.Quantity      || '0') || 0,
-          unit:            row.Unit         || row.unit         || 'Piece',
-          category:        row.Category     || row.category     || '',
-          minStockLevel:   parseFloat(row.MinStockLevel || '5') || 5,
-          barcode:         row.Barcode      || row.barcode      || '',
-          gstPercent:      parseFloat(row.GstPercent    || '0') || 0,
-          allowPartial:    (row.AllowPartial || '').toLowerCase() === 'true',
-          trackStock:      (row.TrackStock  || '').toLowerCase() === 'true',
-          safetyStock:     parseFloat(row.SafetyStock   || '0') || 0,
-          safetyStockType: (row.SafetyStockType === 'PCT' ? 'PCT' : 'QTY') as 'QTY' | 'PCT',
-          pricingSlabs: [],
-        })).filter(p => p.name);
+        const prods = data.map(row => {
+          // Parse PricingSlabs JSON column — gracefully handle missing/malformed values
+          let pricingSlabs: PricingSlab[] = [];
+          const rawSlabs = row.PricingSlabs || row.pricingSlabs || '';
+          if (rawSlabs.trim().startsWith('[')) {
+            try {
+              const parsed = JSON.parse(rawSlabs) as Array<{
+                minQty: number; maxQty: number | null; price: number;
+              }>;
+              pricingSlabs = parsed
+                .filter(s => typeof s.minQty === 'number' && typeof s.price === 'number')
+                .map(s => ({
+                  id:        crypto.randomUUID(),
+                  productId: '',          // filled in by productService.add
+                  minQty:    s.minQty,
+                  maxQty:    s.maxQty ?? null,
+                  price:     s.price,
+                }));
+            } catch {
+              // Invalid JSON — ignore slabs for this row
+              pricingSlabs = [];
+            }
+          }
+
+          return {
+            name:            row.Name         || row.name         || '',
+            sellingPrice:    parseFloat(row.SellingPrice  || '0') || 0,
+            costPrice:       parseFloat(row.CostPrice     || '0') || 0,
+            quantity:        parseFloat(row.Quantity      || '0') || 0,
+            unit:            row.Unit         || row.unit         || 'Piece',
+            category:        row.Category     || row.category     || '',
+            minStockLevel:   parseFloat(row.MinStockLevel || '5') || 5,
+            barcode:         row.Barcode      || row.barcode      || '',
+            gstPercent:      parseFloat(row.GstPercent    || '0') || 0,
+            allowPartial:    (row.AllowPartial || '').toLowerCase() === 'true',
+            trackStock:      (row.TrackStock  || '').toLowerCase() === 'true',
+            safetyStock:     parseFloat(row.SafetyStock   || '0') || 0,
+            safetyStockType: (row.SafetyStockType === 'PCT' ? 'PCT' : 'QTY') as 'QTY' | 'PCT',
+            pricingSlabs,
+          };
+        }).filter(p => p.name);
+
         if (!prods.length) return toast.error('No valid products found in CSV');
         await productService.bulkAdd(uid, prods);
         toast.success(`Imported ${prods.length} products`);
